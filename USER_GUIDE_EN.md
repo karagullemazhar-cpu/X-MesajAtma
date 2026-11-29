@@ -138,6 +138,8 @@ All **four** prerequisites below must be met for **`✦ YZ Resim Üret`** to run
 | **`✕` (Clear Image)** | Clears attached image and closes preview popup. | Enabled only when `Resim Ekle` is checked, `!img_busy`, and an image is loaded. | Disabled otherwise. |
 | **Thumbnail Box** | Clicking opens a full-resolution preview modal (`Esc` closes). | Active only when a valid image file is loaded. | Ignored when empty/missing. |
 
+> **Using with Otomatik Mesaj At / Çoklu Mesaj At (Auto / Batch):** Both modes read the `İşlemler & Medya` selections on every cycle. With `Yeni Gönderi` checked, the generated message is posted as a new tweet. With `Link` checked, only the selected `Reply / Quote / Like / Repost / Bookmark` actions are applied to the post in the URL box (generated message is used for Reply/Quote). If both are checked, the new post is sent first, then link actions. A valid `/status/<ID>` URL and at least one action chip are required when `Link` is checked, otherwise the mode refuses to start with a warning. When only passive actions (Like/Repost/Bookmark) are selected, text generation is skipped. The URL box content is persisted in `state.json` like the other settings.
+
 ### 4.6 Right Column — Card 3: Hashtag Marking (`30+` Posts)
 
 | Control | Function | When It Works | When It Doesn't Work / Limits |
@@ -160,6 +162,7 @@ All **four** prerequisites below must be met for **`✦ YZ Resim Üret`** to run
 - **`Enter` / `Esc`** *(inside Microphone Permission modal):* `Enter` grants permission & starts; `Esc` cancels.
 - **`Esc`** *(inside Large Image Preview popup):* Closes preview.
 - **90-Second Double-Send Guard:** Clicking `Gönder ↗` (or `Ctrl+Enter`) again within 90 seconds with the exact same text and image displays a warning instead of posting immediately. Press **`Gönder ↗` a second time** to confirm re-sending.
+- **Auto-stop on unverified send:** If a send was attempted but could not be verified on X (e.g. the reply modal closed but verification failed), the app **does not retry**: `Otomatik Mesaj At` / `Çoklu Mesaj At` stop and ask you to check your profile. The post may already be live, so resuming is manual.
 
 ---
 

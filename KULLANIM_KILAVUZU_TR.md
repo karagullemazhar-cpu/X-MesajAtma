@@ -140,6 +140,8 @@ Sesle yazım tarayıcıdan (`turkce-stt-webgpu`) ve Chrome'dan **tamamen bağım
 | **`✕` (Görsel Temizle)** | Seçili görseli temizler ve açık önizleme penceresini kapatır. | `Resim Ekle` işaretliyken, `!img_busy` iken ve geçerli görsel seçiliyken. | Görsel seçili değilken veya `Resim Ekle` kapalıyken devre dışıdır. |
 | **Küçük Önizleme Kutusu** | Görsele tıklandığında tam boyut önizleme penceresi açar (`Esc` ile kapanır). | Geçerli bir görsel yüklü ise. | Görsel yoksa veya dosya bulunamadıysa tepki vermez. |
 
+> **Otomatik Mesaj At / Çoklu Mesaj At ile birlikte kullanım:** Bu iki mod, her turda yukarıdaki `İşlemler & Medya` seçimlerini okur. `Yeni Gönderi` işaretliyse üretilen mesaj X'te yeni gönderi olarak paylaşılır. `Link` işaretliyse link kutusundaki gönderide yalnızca işaretli `Reply / Quote / Like / Repost / Bookmark` işlemleri yapılır; `Reply` ve `Quote` için üretilen mesaj kullanılır. İkisi birlikte işaretliyse önce yeni gönderi, ardından link işlemleri uygulanır. Link seçiliyken geçerli bir `/status/<ID>` linki ve en az bir işlem çipi gerekir; aksi halde mod başlatılmaz ve uyarı gösterilir. Yalnızca `Like`/`Repost`/`Bookmark` seçiliyse metin üretimi yapılmaz, işlemler doğrudan uygulanır. Link kutusunun içeriği diğer ayarlar gibi `state.json`'a kaydedilir.
+
 ### 4.6 Sağ Alt Kart: Hashtag İşaretleme (30+ Mesaj)
 
 | Öğe | Görevi | Ne Zaman Çalışır | Ne Zaman Çalışmaz / Kısıtlar |
@@ -162,6 +164,7 @@ Sesle yazım tarayıcıdan (`turkce-stt-webgpu`) ve Chrome'dan **tamamen bağım
 - **`Enter` / `Esc`** *(Mikrofon İzin penceresinde):* `Enter` = `İzin Ver ve Başlat`, `Esc` = `İptal`.
 - **`Esc`** *(Büyük Görsel Önizleme penceresinde):* Önizleme penceresini kapatır.
 - **90 Saniye Çift Gönderim Koruması:** Aynı metin + aynı görsel 90 saniye içinde tekrar gönderilmeye çalışılırsa ilk tıklamada uyarı verir (`⚠ Bu mesaj az önce gönderildi...`). Gerçekten tekrar göndermek isterseniz **ikinci kez** `Gönder ↗` (veya `Ctrl+Enter`) yapmanız gerekir.
+- **Doğrulanamayan Gönderimde Otomatik Durma:** Gönderim denenip de X'te doğrulanamazsa (ör. yanıt penceresi kapanır ama doğrulama hatası oluşur) uygulama **tekrar göndermez**; `Otomatik Mesaj At` ve `Çoklu Mesaj At` modları durur ve profilinizi kontrol etmenizi ister. Gönderi aslında gitmiş olabileceğinden otomatik tekrar yapılmaz; devam etmek için modu elle yeniden başlatın.
 
 ---
 

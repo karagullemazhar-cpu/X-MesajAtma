@@ -7,6 +7,7 @@ bağlı kalmadan mikrofon sesini `sounddevice` ile doğrudan yakalar, enerji tab
 VAD ile cümlelere böler ve `faster-whisper` (CUDA GPU / CPU) ile yazıya döker.
 """
 
+import gc
 import glob
 import os
 import queue
@@ -24,9 +25,32 @@ except Exception:
     sd = None
     _SD_OK = False
 
+try:
+    import onnxruntime as _ort  # noqa: F401
+    _VAD_OK = True
+except Exception:
+    _VAD_OK = False
+
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 STT_MODELS_DIR = os.path.join(APP_DIR, "stt_models")
-DEFAULT_STT_REPO = "mobiuslabsgmbh/faster-whisper-large-v3-turbo"
+STT_MODELS = {
+    "turbo": {
+        "label": "Turbo",
+        "desc": "Turbo (Hızlı)",
+        "repo_id": "mobiuslabsgmbh/faster-whisper-large-v3-turbo",
+        "dir_name": "whisper-large-v3-turbo",
+        "size_hint": "~1.5 GB",
+    },
+    "large_v3": {
+        "label": "Large-v3",
+        "desc": "Large-v3 (En Doğru Türkçe)",
+        "repo_id": "Systran/faster-whisper-large-v3",
+        "dir_name": "whisper-large-v3",
+        "size_hint": "~3 GB",
+    },
+}
+DEFAULT_STT_MODEL = "turbo"
+DEFAULT_STT_REPO = STT_MODELS[DEFAULT_STT_MODEL]["repo_id"]
 TARGET_RATE = 16000
 
 SENSITIVITIES = {
@@ -41,9 +65,12 @@ _SUSPECT_PATTERNS = (
     re.compile(r"^altyaz[ıi]\b", re.I),
     re.compile(r"izlediğiniz için teşekkür", re.I),
     re.compile(r"abone olmay[ıi] unutmay", re.I),
+    re.compile(r"beğenmeyi unutmay", re.I),
+    re.compile(r"bir sonraki videoda", re.I),
     re.compile(r"^kanal[ıi]m[ıi]za\b", re.I),
     re.compile(r"^www\.", re.I),
     re.compile(r"^teşekkürler\.?$", re.I),
+    re.compile(r"^(?:müzik|alkış|sessizlik)\.?$", re.I),
 )
 
 _cuda_lock = threading.Lock()
@@ -73,11 +100,232 @@ def ensure_cuda_dlls():
         _cuda_ready = True
 
 
+def _tr_lower(text):
+    return (text or "").replace("I", "ı").replace("İ", "i").lower()
+
+
+def _tr_capitalize_first(text):
+    if not text:
+        return text
+    ch = text[0]
+    if ch == "i":
+        return "İ" + text[1:]
+    if ch == "ı":
+        return "I" + text[1:]
+    return ch.upper() + text[1:]
+
+
+def parse_stt_glossary(glossary_text):
+    """Kişisel sözlük metninden (değiştirme_kuralları, özel_terimler) çıkarır.
+    Biçim:
+      yanlış kelime = doğru kelime   (veya 'yanlış -> doğru')
+      Özelİsim                       (yalnızca Whisper hotword/bağlam ipucu)"""
+    rules = []
+    terms = []
+    seen_rules = set()
+    seen_terms = set()
+    for raw_ln in (glossary_text or "").splitlines():
+        ln = raw_ln.strip()
+        if not ln or ln.startswith("//"):
+            continue
+        sep = "->" if "->" in ln else ("=" if "=" in ln else None)
+        if sep:
+            left, right = ln.split(sep, 1)
+            src = " ".join(left.split()).strip()
+            dst = " ".join(right.split()).strip()
+            if src and dst:
+                key = _tr_lower(src)
+                if key not in seen_rules:
+                    seen_rules.add(key)
+                    rules.append((src, dst))
+                d_key = _tr_lower(dst)
+                if d_key not in seen_terms:
+                    seen_terms.add(d_key)
+                    terms.append(dst)
+        else:
+            term = " ".join(ln.split()).strip()
+            if term:
+                t_key = _tr_lower(term)
+                if t_key not in seen_terms:
+                    seen_terms.add(t_key)
+                    terms.append(term)
+    # Uzun ifadeler önce eşleşsin (ör. 'veb gipu' -> 'WebGPU' önce uygulanır)
+    rules.sort(key=lambda pair: len(pair[0]), reverse=True)
+    return rules, terms
+
+
+def apply_stt_replacements(text, rules):
+    """Kişisel sözlükteki 'yanlış -> doğru' kurallarını Türkçe harf duyarsız tam kelime sınırında uygular."""
+    out = text or ""
+    if not out or not rules:
+        return out
+    word_ch = r"A-Za-zÇĞİÖŞÜçğıöşü0-9"
+    for src, dst in rules:
+        if not src or not dst:
+            continue
+        low_src = _tr_lower(src)
+        # Türkçe i/İ ve ı/I eşleşmesini kapsayan desen kur
+        parts = []
+        for ch in low_src:
+            if ch in ("i", "İ"):
+                parts.append("[iİ]")
+            elif ch in ("ı", "I"):
+                parts.append("[ıI]")
+            elif ch.isalpha():
+                parts.append(f"[{re.escape(ch)}{re.escape(ch.upper())}]")
+            elif ch.isspace():
+                parts.append(r"\s+")
+            else:
+                parts.append(re.escape(ch))
+        pat = rf"(?<![{word_ch}]){''.join(parts)}(?![{word_ch}])"
+        out = re.sub(pat, lambda _m, repl=dst: repl, out)
+    return out
+
+
+def normalize_turkish_dictation(text):
+    """Dikte çıktısında boşluk ve noktalama düzensizliklerini toparla."""
+    t = re.sub(r"\s+", " ", (text or "").strip())
+    if not t:
+        return ""
+    t = re.sub(r"\s+([.,!?;:])", r"\1", t)
+    t = re.sub(r"([.,!?;:])(?=[A-Za-zÇĞİÖŞÜçğıöşü])", r"\1 ", t)
+    # Cümle başlarını Türkçe kurallarına göre büyüt (i -> İ, ı -> I)
+    t = _tr_capitalize_first(t)
+    t = re.sub(
+        r"([.!?]\s+)([a-zçğıöşü])",
+        lambda m: m.group(1) + _tr_capitalize_first(m.group(2)),
+        t,
+    )
+    return t
+
+
+def _split_camel_tag(tag):
+    clean = (tag or "").lstrip("#@").strip()
+    if not clean:
+        return []
+    spaced = re.sub(r"([a-zçğıöşü0-9])([A-ZÇĞİÖŞÜ])", r"\1 \2", clean)
+    spaced = spaced.replace("_", " ").strip()
+    out = [clean]
+    if spaced and spaced != clean:
+        out.append(spaced)
+    return out
+
+
+def build_turkish_context_prompt(topic="", tags="", prev_text="", custom_terms=None):
+    """Konu, hashtag, kişisel sözlük ve önceki cümleden Whisper initial_prompt + hotwords üretir."""
+    terms = []
+    seen = set()
+
+    def _add_term(val):
+        v = " ".join((val or "").split()).strip(" ,.;:!?\"'()[]{}")
+        if len(v) < 2:
+            return
+        k = _tr_lower(v)
+        if k in seen:
+            return
+        seen.add(k)
+        terms.append(v)
+
+    for ct in (custom_terms or ()):
+        _add_term(ct)
+
+    for raw_tag in re.findall(r"[#@][A-Za-zÇĞİÖŞÜçğıöşü0-9_]+", tags or ""):
+        for piece in _split_camel_tag(raw_tag):
+            _add_term(piece)
+
+    _skip = {
+        "ve", "ile", "için", "gibi", "olan", "bu", "şu", "bir", "daha", "çok",
+        "her", "ama", "fakat", "ancak", "artık", "hâlâ", "hala", "kadar", "sonra",
+        "önce", "değil", "tüm", "bütün", "neden", "nasıl", "hangi", "yani", "çünkü",
+    }
+    for tok in re.findall(r"[A-Za-zÇĞİÖŞÜçğıöşü0-9%]+(?:[-'][A-Za-zÇĞİÖŞÜçğıöşü0-9]+)*", topic or ""):
+        is_special = any(ch.isdigit() or ch == "%" for ch in tok) or tok.isupper() or (tok[0].isupper() and len(tok) >= 3)
+        if _tr_lower(tok) in _skip:
+            continue
+        if len(tok) >= 4 or is_special:
+            _add_term(tok)
+
+    hot_parts = []
+    hot_len = 0
+    for term in terms:
+        add_len = len(term) + (1 if hot_parts else 0)
+        if hot_len + add_len > 180:
+            break
+        hot_parts.append(term)
+        hot_len += add_len
+    hotwords = " ".join(hot_parts)
+
+    # Whisper initial_prompt doğal Türkçe cümle biçiminde en iyi sonucu verir
+    prompt_bits = ["Açık, doğru Türkçe imla ve noktalama."]
+    if hot_parts:
+        prompt_bits.append(", ".join(hot_parts[:14]) + ".")
+    prev_clean = " ".join((prev_text or "").split()).strip()
+    if prev_clean:
+        tail = " ".join(prev_clean.split()[-12:])
+        if tail:
+            prompt_bits.append(tail)
+    initial_prompt = " ".join(prompt_bits)
+    if len(initial_prompt) > 260:
+        initial_prompt = initial_prompt[:260].rsplit(" ", 1)[0]
+    return initial_prompt, hotwords
+
+
+def _collect_confident_text(segments):
+    """Düşük güvenli veya yüksek sessizlik olasılıklı Whisper halüsinasyon segmentlerini ele."""
+    parts = []
+    for seg in segments:
+        txt = (getattr(seg, "text", "") or "").strip()
+        if not txt:
+            continue
+        no_speech = float(getattr(seg, "no_speech_prob", 0.0) or 0.0)
+        avg_lp = float(getattr(seg, "avg_logprob", 0.0) or 0.0)
+        comp = float(getattr(seg, "compression_ratio", 1.0) or 1.0)
+        if no_speech > 0.72 and avg_lp < -0.65:
+            continue
+        if avg_lp < -1.15:
+            continue
+        if comp > 2.4:
+            continue
+        parts.append(txt)
+    return " ".join(parts).strip()
+
+
+def preprocess_speech_audio(audio, sample_rate=TARGET_RATE):
+    """Whisper öncesi saf NumPy ses temizleme: DC giderme, 80 Hz yüksek-geçiren filtre ve dengeli seviye."""
+    x = np.asarray(audio, dtype=np.float32).reshape(-1)
+    if x.size == 0:
+        return x
+    # Yalnızca gerçek AC değişkenlik varsa DC ofseti çıkar + 80 Hz altı uğultuyu temizle
+    if float(np.std(x)) > 1e-6:
+        x = x - float(np.mean(x))
+        if x.size >= 64:
+            spec = np.fft.rfft(x)
+            freqs = np.fft.rfftfreq(x.size, d=1.0 / float(sample_rate))
+            # 55 Hz altı sıfır, 55-95 Hz arası yumuşak kosinüs geçişi (fan/klima/50 Hz hum giderir)
+            mask = np.ones(freqs.shape, dtype=np.float32)
+            mask[freqs <= 55.0] = 0.0
+            trans = (freqs > 55.0) & (freqs < 95.0)
+            if np.any(trans):
+                mask[trans] = (0.5 * (1.0 - np.cos(np.pi * (freqs[trans] - 55.0) / 40.0))).astype(np.float32)
+            x = np.fft.irfft(spec * mask, n=x.size).astype(np.float32)
+    seg_rms = float(np.sqrt(np.mean(x * x))) if x.size else 0.0
+    seg_peak = float(np.max(np.abs(x))) if x.size else 0.0
+    if seg_rms > 1e-5 and seg_peak > 1e-4 and seg_rms < 0.075:
+        gain = min(20.0, 0.075 / seg_rms, 0.85 / seg_peak)
+        if gain > 1.15:
+            x = np.clip(x * gain, -0.95, 0.95).astype(np.float32)
+    return x
+
+
 def filter_transcript(text, last_text="", last_at=0.0, now=None):
     """Kısa halüsinasyonları ve 2 sn içindeki birebir whisper tekrarlarını ele."""
     t = (text or "").strip()
     if not t or not any(ch.isalnum() for ch in t):
         return None
+    if t.startswith("Açık, doğru Türkçe imla ve noktalama"):
+        t = re.sub(r"^Açık,\s*doğru\s+Türkçe\s+imla\s+ve\s+noktalama\.?\s*", "", t).strip()
+        if not t:
+            return None
     if len(t.split()) < 12 and any(p.search(t) for p in _SUSPECT_PATTERNS):
         return None
     ts = time.monotonic() if now is None else now
@@ -87,17 +335,42 @@ def filter_transcript(text, last_text="", last_at=0.0, now=None):
 
 
 class LinearResampler:
-    """Doğrusal interpolasyonla akış yeniden örnekleyici (ör. 48 kHz -> 16 kHz)."""
+    """Anti-aliasing FIR alçak-geçiren filtreli akış yeniden örnekleyici (ör. 48 kHz -> 16 kHz)."""
 
     def __init__(self, from_rate, to_rate=TARGET_RATE):
-        self.step = float(from_rate) / float(to_rate)
+        self.from_rate = float(from_rate)
+        self.to_rate = float(to_rate)
+        self.step = self.from_rate / self.to_rate
         self.pos = 0.0
         self.carry = np.zeros(0, dtype=np.float32)
+        self._lp_kernel = None
+        self._lp_tail = np.zeros(0, dtype=np.float32)
+        # Aşağı örneklemede (ör. 48/44.1 kHz -> 16 kHz) s/ş/ç/f/t/k ünsüzlerinde aliasing'i önle
+        if self.from_rate > self.to_rate * 1.05:
+            taps = 31
+            cutoff = min(0.45, 0.45 * (self.to_rate / self.from_rate))
+            n = np.arange(taps, dtype=np.float64) - (taps - 1) / 2.0
+            sinc = 2.0 * cutoff * np.sinc(2.0 * cutoff * n)
+            win = np.blackman(taps)
+            kern = sinc * win
+            s_val = float(np.sum(kern))
+            if s_val != 0.0:
+                kern /= s_val
+            self._lp_kernel = kern.astype(np.float32)
 
     def process(self, chunk):
         arr = np.asarray(chunk, dtype=np.float32).reshape(-1)
         if arr.size == 0:
             return arr
+        if self._lp_kernel is not None:
+            klen = self._lp_kernel.size
+            if self._lp_tail.size:
+                src = np.concatenate((self._lp_tail, arr))
+            else:
+                pad = np.full(klen - 1, arr[0], dtype=np.float32)
+                src = np.concatenate((pad, arr))
+            self._lp_tail = src[-(klen - 1):].copy()
+            arr = np.convolve(src, self._lp_kernel, mode="valid").astype(np.float32, copy=False)
         buf = np.concatenate((self.carry, arr)) if self.carry.size else arr
         usable = buf.size - 1.0 - self.pos
         out_len = int(usable // self.step) if usable > 0 else 0
@@ -128,12 +401,12 @@ class SpeechSegmenter:
         abs_min=0.0012,
         noise_mult=3.0,
         start_ms=40,
-        end_silence_ms=500,
-        pre_roll_ms=300,
+        end_silence_ms=680,
+        pre_roll_ms=360,
         min_speech_ms=160,
-        max_segment_ms=10000,
-        trim_tail_ms=200,
-        tail_pad_ms=100,
+        max_segment_ms=15000,
+        trim_tail_ms=260,
+        tail_pad_ms=160,
     ):
         self.sample_rate = sample_rate
         self.frame_ms = frame_ms
@@ -330,61 +603,238 @@ def list_input_devices():
     return items
 
 
-def _local_model_dir(models_dir=STT_MODELS_DIR):
-    return os.path.join(models_dir, "whisper-large-v3-turbo")
+def _local_model_dir(models_dir=STT_MODELS_DIR, model_key=DEFAULT_STT_MODEL):
+    spec = STT_MODELS.get(model_key) or STT_MODELS[DEFAULT_STT_MODEL]
+    return os.path.join(models_dir, spec["dir_name"])
 
 
 def _model_files_present(model_dir):
     return os.path.isfile(os.path.join(model_dir, "model.bin")) and os.path.isfile(os.path.join(model_dir, "config.json"))
 
 
+class _SttDownloadCancelled(Exception):
+    pass
+
+
+def _fmt_bytes(num_bytes):
+    b = max(0.0, float(num_bytes or 0.0))
+    if b >= 1024 * 1024 * 1024:
+        return f"{b / (1024 ** 3):.2f} GB"
+    return f"{b / (1024 ** 2):.0f} MB"
+
+
+def _make_hub_progress_cls(emit_cb, run_id, label, is_stale):
+    """GUI (pyw.exe, sys.stderr=None) uyumlu, iptal destekli ve canlı ilerleme bildiren tqdm sınıfı."""
+    state = {"lock": threading.Lock(), "total": 0, "done": 0, "last_emit": 0.0}
+
+    def _report(force=False):
+        if is_stale():
+            raise _SttDownloadCancelled()
+        now = time.monotonic()
+        with state["lock"]:
+            if not force and (now - state["last_emit"]) < 0.35:
+                return
+            state["last_emit"] = now
+            tot = state["total"]
+            done = state["done"]
+        if tot > 0:
+            pct = min(99, int((done * 100) // tot))
+            msg = f"{label} indiriliyor: %{pct} ({_fmt_bytes(done)} / {_fmt_bytes(tot)})"
+        elif done > 0:
+            msg = f"{label} indiriliyor: {_fmt_bytes(done)}"
+        else:
+            msg = f"{label} indiriliyor..."
+        emit_cb({"type": "progress", "sid": run_id, "message": msg})
+
+    class _HubTqdm:
+        def __init__(self, iterable=None, *args, **kwargs):
+            self._iterable = iterable
+            self.desc = str(kwargs.get("desc") or "")
+            self.name = str(kwargs.get("name") or "")
+            self._track_bytes = (
+                kwargs.get("unit") == "B"
+                or "transfer" in self.name
+                or "snapshot_download" in self.name
+                or "Downloading" in self.desc
+            )
+            self.n = int(kwargs.get("initial") or 0)
+            tot = kwargs.get("total")
+            if tot is None and iterable is not None and hasattr(iterable, "__len__"):
+                try:
+                    tot = len(iterable)
+                except Exception:
+                    tot = 0
+            self.total = int(tot or 0)
+            self.disable = False
+            self._prev_bytes = 0
+            if is_stale():
+                raise _SttDownloadCancelled()
+
+        def __iter__(self):
+            if self._iterable is None:
+                return
+            for item in self._iterable:
+                if is_stale():
+                    raise _SttDownloadCancelled()
+                yield item
+                self.update(1)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def update(self, n=1):
+            if is_stale():
+                raise _SttDownloadCancelled()
+            inc = int(n or 0)
+            if inc:
+                self.n += inc
+            if self._track_bytes and self.name != "huggingface_hub.snapshot_download.transfer":
+                with state["lock"]:
+                    if self.total > state["total"]:
+                        state["total"] = self.total
+                    delta = max(0, self.n - self._prev_bytes)
+                    if delta:
+                        state["done"] += delta
+                        self._prev_bytes = self.n
+                _report()
+
+        def refresh(self, *args, **kwargs):
+            if self._track_bytes and self.total:
+                with state["lock"]:
+                    if self.total > state["total"]:
+                        state["total"] = self.total
+                _report()
+
+        def close(self):
+            pass
+
+        def set_description(self, desc=None, refresh=True):
+            if desc is not None:
+                self.desc = str(desc)
+
+        def set_description_str(self, desc=None, refresh=True):
+            if desc is not None:
+                self.desc = str(desc)
+
+        def set_postfix_str(self, s="", refresh=True):
+            pass
+
+    return _HubTqdm
+
+
 class NativeSTTController:
     """Tarayıcıdan tamamen bağımsız yerel mikrofon + faster-whisper STT yöneticisi."""
 
-    def __init__(self, emit_cb, models_dir=STT_MODELS_DIR, repo_id=DEFAULT_STT_REPO):
+    def __init__(self, emit_cb, models_dir=STT_MODELS_DIR, repo_id=None, model_key=DEFAULT_STT_MODEL):
         self._emit = emit_cb
         self.models_dir = models_dir
-        self.repo_id = repo_id
+        self._model_key = model_key if model_key in STT_MODELS else DEFAULT_STT_MODEL
+        self._custom_repo_id = repo_id
+        self.repo_id = repo_id or STT_MODELS[self._model_key]["repo_id"]
         self._model = None
+        self._loaded_model_key = self._model_key
         self._model_device = ""
         self._lock = threading.Lock()
         self._dl_lock = threading.Lock()
+        self._dl_locks = {}
         self._ctrl_lock = threading.Lock()
         self._stream_lock = threading.Lock()
         self._run_id = 0
         self._active_stop_ev = None
         self._active_abort_ev = None
         self._active_pcm_q = None
+        self._active_inf_thread = None
         self._segmenter = SpeechSegmenter()
         self._sensitivity = "normal"
+        self._ctx_topic = ""
+        self._ctx_tags = ""
+        self._glossary_rules = []
+        self._glossary_terms = []
 
-    def is_model_cached(self):
-        return _model_files_present(_local_model_dir(self.models_dir))
+    def is_model_cached(self, model_key=None):
+        key = model_key if model_key in STT_MODELS else self._model_key
+        return _model_files_present(_local_model_dir(self.models_dir, key))
+
+    def set_model(self, model_key):
+        if model_key not in STT_MODELS:
+            return
+        with self._ctrl_lock:
+            self._model_key = model_key
+            if not self._custom_repo_id:
+                self.repo_id = STT_MODELS[model_key]["repo_id"]
+
+    def set_context(self, topic="", tags="", glossary_text=""):
+        rules, terms = parse_stt_glossary(glossary_text)
+        with self._ctrl_lock:
+            self._ctx_topic = topic or ""
+            self._ctx_tags = tags or ""
+            self._glossary_rules = rules
+            self._glossary_terms = terms
 
     def set_sensitivity(self, key):
         if key in SENSITIVITIES:
-            self._sensitivity = key
-            self._segmenter.set_sensitivity(key)
+            with self._ctrl_lock:
+                self._sensitivity = key
+                seg = self._segmenter
+            if seg is not None:
+                seg.set_sensitivity(key)
 
-    def ensure_model(self, run_id, is_stale):
-        with self._lock:
-            if self._model is not None:
-                return self._model, self._model_device
-
-        model_dir = _local_model_dir(self.models_dir)
-        os.makedirs(self.models_dir, exist_ok=True)
+    def _get_dl_lock(self, model_key):
         with self._dl_lock:
-            if not _model_files_present(model_dir):
-                self._emit({
-                    "type": "progress",
-                    "sid": run_id,
-                    "message": "Yerel Türkçe STT modeli hazırlanıyor (~1.5 GB, ilk sefer)...",
-                })
-                from huggingface_hub import snapshot_download
-                snapshot_download(
-                    repo_id=self.repo_id,
-                    local_dir=model_dir,
-                )
+            lk = self._dl_locks.get(model_key)
+            if lk is None:
+                lk = threading.Lock()
+                self._dl_locks[model_key] = lk
+            return lk
+
+    def ensure_model(self, run_id, is_stale, model_key=None):
+        target_key = model_key if model_key in STT_MODELS else self._model_key
+        spec = STT_MODELS[target_key]
+        repo = self._custom_repo_id or spec["repo_id"]
+        prev_inf = None
+        need_gc = False
+        with self._lock:
+            if self._model is not None and self._loaded_model_key == target_key:
+                return self._model, self._model_device
+            if self._model is not None and self._loaded_model_key != target_key:
+                # Model değiştirilirken eski GPU/RAM referansını bırak; aktif inference varsa kısa süre bekle
+                self._model = None
+                self._model_device = ""
+                prev_inf = self._active_inf_thread
+                need_gc = True
+        if prev_inf is not None and prev_inf.is_alive():
+            prev_inf.join(timeout=2.0)
+        if need_gc:
+            try:
+                gc.collect()
+            except Exception:
+                pass
+
+        model_dir = _local_model_dir(self.models_dir, target_key)
+        os.makedirs(self.models_dir, exist_ok=True)
+        if not _model_files_present(model_dir):
+            with self._get_dl_lock(target_key):
+                if is_stale():
+                    return None, ""
+                if not _model_files_present(model_dir):
+                    self._emit({
+                        "type": "progress",
+                        "sid": run_id,
+                        "message": f"Yerel Türkçe STT ({spec['label']}) indiriliyor ({spec['size_hint']}, ilk sefer)...",
+                    })
+                    from huggingface_hub import snapshot_download
+                    tqdm_cls = _make_hub_progress_cls(self._emit, run_id, spec["label"], is_stale)
+                    try:
+                        snapshot_download(
+                            repo_id=repo,
+                            local_dir=model_dir,
+                            tqdm_class=tqdm_cls,
+                        )
+                    except _SttDownloadCancelled:
+                        return None, ""
         if is_stale():
             return None, ""
 
@@ -393,7 +843,7 @@ class NativeSTTController:
 
         model = None
         dev_label = "CPU"
-        self._emit({"type": "progress", "sid": run_id, "message": "STT modeli belleğe yükleniyor..."})
+        self._emit({"type": "progress", "sid": run_id, "message": f"STT modeli ({spec['label']}) belleğe yükleniyor..."})
         try:
             import ctranslate2
             if ctranslate2.get_cuda_device_count() > 0:
@@ -412,12 +862,13 @@ class NativeSTTController:
             dev_label = "CPU"
 
         with self._lock:
-            if self._model is None:
+            if self._model is None or self._loaded_model_key != target_key:
                 self._model = model
+                self._loaded_model_key = target_key
                 self._model_device = dev_label
             return self._model, self._model_device
 
-    def start(self, run_id, sens="normal", device_index=None, is_stale=None):
+    def start(self, run_id, sens="normal", device_index=None, is_stale=None, model_key=None):
         """Arka plan iş parçacığından çağrılır: modeli yükler, mikrofonu açar ve döngüyü yönetir."""
         if not _SD_OK:
             self._emit({
@@ -430,22 +881,39 @@ class NativeSTTController:
         stop_ev = threading.Event()
         abort_ev = threading.Event()
         pcm_q = queue.Queue(maxsize=128)
-        with self._ctrl_lock:
-            self._run_id = run_id
-            self._active_stop_ev = stop_ev
-            self._active_abort_ev = abort_ev
-            self._active_pcm_q = pcm_q
-            self._sensitivity = sens if sens in SENSITIVITIES else "normal"
-
-        seg_cfg = SENSITIVITIES[self._sensitivity]
+        sens_key = sens if sens in SENSITIVITIES else "normal"
+        seg_cfg = SENSITIVITIES[sens_key]
         segmenter = SpeechSegmenter(
             abs_min=seg_cfg["abs_min"],
             noise_mult=seg_cfg["noise_mult"],
         )
-        self._segmenter = segmenter
+        prev_q = None
+        with self._ctrl_lock:
+            if (run_id is not None and run_id < self._run_id) or (is_stale is not None and is_stale()):
+                return
+            if run_id != self._run_id:
+                if self._active_abort_ev is not None:
+                    self._active_abort_ev.set()
+                if self._active_stop_ev is not None:
+                    self._active_stop_ev.set()
+                if self._active_pcm_q is not None:
+                    prev_q = self._active_pcm_q
+            self._run_id = run_id
+            self._active_stop_ev = stop_ev
+            self._active_abort_ev = abort_ev
+            self._active_pcm_q = pcm_q
+            self._sensitivity = sens_key
+            self._segmenter = segmenter
+            active_model_key = model_key if model_key in STT_MODELS else self._model_key
+            self._model_key = active_model_key
+        if prev_q is not None:
+            try:
+                prev_q.put_nowait(None)
+            except Exception:
+                pass
 
         try:
-            model, dev_label = self.ensure_model(run_id, check_stale)
+            model, dev_label = self.ensure_model(run_id, check_stale, model_key=active_model_key)
         except Exception as e:
             if check_stale():
                 return
@@ -459,6 +927,33 @@ class NativeSTTController:
         # Mikrofon akışı ayarlarını seç: önceki akış kapandıktan sonra aç
         dev_arg = device_index if device_index is not None else None
         infer_q = queue.Queue(maxsize=16)
+
+        def _signal_infer_stop(drop_pending=False, timeout=0.5):
+            if drop_pending:
+                while True:
+                    try:
+                        infer_q.get_nowait()
+                    except queue.Empty:
+                        break
+            try:
+                infer_q.put_nowait(None)
+                return
+            except queue.Full:
+                pass
+            if timeout > 0 and not drop_pending:
+                try:
+                    infer_q.put(None, timeout=timeout)
+                    return
+                except queue.Full:
+                    pass
+            try:
+                infer_q.get_nowait()
+            except queue.Empty:
+                pass
+            try:
+                infer_q.put_nowait(None)
+            except queue.Full:
+                pass
 
         with self._stream_lock:
             if check_stale() or abort_ev.is_set():
@@ -510,25 +1005,57 @@ class NativeSTTController:
                     self._emit({"type": "state", "state": "transcribing", "detail": f"Yazıya dökülüyor ({dur:.1f}s)...", "sid": run_id})
                     had_err = False
                     try:
-                        # AGC olmayan ham Windows mikrofonlarında düşük seviyeyi Whisper için güvenle normalize et
-                        seg_rms = float(np.sqrt(np.mean(item * item))) if item.size else 0.0
-                        seg_peak = float(np.max(np.abs(item))) if item.size else 0.0
-                        audio_in = item
-                        if seg_rms > 1e-5 and seg_peak > 1e-4 and seg_rms < 0.06:
-                            gain = min(20.0, 0.06 / seg_rms, 0.6 / seg_peak)
-                            if gain > 1.2:
-                                audio_in = np.clip(item * gain, -0.95, 0.95).astype(np.float32)
-                        segments, _info = model.transcribe(
-                            audio_in,
-                            language="tr",
-                            task="transcribe",
-                            beam_size=1,
-                            condition_on_previous_text=False,
-                            vad_filter=False,
+                        audio_in = preprocess_speech_audio(item, sample_rate=TARGET_RATE)
+                        with self._ctrl_lock:
+                            ctx_topic = self._ctx_topic
+                            ctx_tags = self._ctx_tags
+                            g_rules = list(self._glossary_rules)
+                            g_terms = list(self._glossary_terms)
+                        init_prompt, hotwords = build_turkish_context_prompt(
+                            topic=ctx_topic, tags=ctx_tags, prev_text=last_text, custom_terms=g_terms,
                         )
-                        raw = " ".join((seg.text or "").strip() for seg in segments).strip()
+                        is_gpu = (dev_label == "GPU")
+                        tx_kwargs = {
+                            "language": "tr",
+                            "task": "transcribe",
+                            "beam_size": (5 if is_gpu else 3),
+                            "best_of": (5 if is_gpu else 3),
+                            "patience": (1.2 if is_gpu else 1.0),
+                            "temperature": (0.0, 0.2, 0.4),
+                            "condition_on_previous_text": False,
+                            "compression_ratio_threshold": 2.2,
+                            "log_prob_threshold": -0.95,
+                            "no_speech_threshold": 0.55,
+                            "repetition_penalty": 1.08,
+                            "initial_prompt": init_prompt,
+                            "vad_filter": bool(_VAD_OK),
+                            "hallucination_silence_threshold": 0.8,
+                        }
+                        if hotwords:
+                            tx_kwargs["hotwords"] = hotwords
+                        if _VAD_OK:
+                            tx_kwargs["vad_parameters"] = {
+                                "min_silence_duration_ms": 500,
+                                "speech_pad_ms": 220,
+                                "threshold": 0.45,
+                            }
+                        try:
+                            segments, _info = model.transcribe(audio_in, **tx_kwargs)
+                            raw = _collect_confident_text(segments)
+                        except Exception:
+                            if tx_kwargs.get("vad_filter"):
+                                tx_kwargs["vad_filter"] = False
+                                tx_kwargs.pop("vad_parameters", None)
+                                segments, _info = model.transcribe(audio_in, **tx_kwargs)
+                                raw = _collect_confident_text(segments)
+                            else:
+                                raise
                         now_ts = time.monotonic()
                         clean = filter_transcript(raw, last_text=last_text, last_at=last_at, now=now_ts)
+                        if clean:
+                            if g_rules:
+                                clean = apply_stt_replacements(clean, g_rules)
+                            clean = normalize_turkish_dictation(clean)
                         if clean:
                             last_text = clean
                             last_at = now_ts
@@ -540,6 +1067,8 @@ class NativeSTTController:
                         self._emit({"type": "state", "state": "listening", "sid": run_id})
 
             inf_thread = threading.Thread(target=infer_worker, daemon=True)
+            with self._ctrl_lock:
+                self._active_inf_thread = inf_thread
             inf_thread.start()
 
             stream = None
@@ -554,7 +1083,7 @@ class NativeSTTController:
                 )
                 stream.start()
             except Exception as e:
-                infer_q.put(None)
+                _signal_infer_stop(drop_pending=True, timeout=0.0)
                 err_s = str(e)
                 hint = (
                     "Mikrofon açılamadı. Windows Gizlilik -> Mikrofon ayarlarında masaüstü uygulamalarına izin verin."
@@ -571,10 +1100,11 @@ class NativeSTTController:
                     stream.close()
                 except Exception:
                     pass
-                infer_q.put(None)
+                _signal_infer_stop(drop_pending=True, timeout=0.0)
                 return
 
-            self._emit({"type": "listening", "sid": run_id, "device": dev_label})
+            model_badge = (STT_MODELS.get(active_model_key) or {}).get("label", "")
+            self._emit({"type": "listening", "sid": run_id, "device": f"{dev_label} • {model_badge}" if model_badge else dev_label})
 
             zero_blocks = 0
             had_signal = False
@@ -637,9 +1167,18 @@ class NativeSTTController:
                 except Exception:
                     pass
 
-        # Kuyrukta kalan son cümleyi yazıya dök (iptal/abort yoksa)
+        # Kuyrukta kalan son cümleyi yazıya dök (iptal/abort yoksa, kuyruk doluysa bloklamadan)
         if not abort_ev.is_set() and not check_stale():
-            while not pcm_q.empty():
+            def _put_final_segment(seg_audio):
+                if abort_ev.is_set() or check_stale():
+                    return False
+                try:
+                    infer_q.put(seg_audio, timeout=0.35)
+                    return True
+                except queue.Full:
+                    return False
+
+            while not pcm_q.empty() and not abort_ev.is_set() and not check_stale():
                 try:
                     c = pcm_q.get_nowait()
                     if c is None:
@@ -648,20 +1187,27 @@ class NativeSTTController:
                         c = resampler.process(c)
                     for sentence in segmenter.push(c):
                         if sentence.size >= min_emit_samples:
-                            infer_q.put(sentence)
+                            if not _put_final_segment(sentence):
+                                break
                 except queue.Empty:
                     break
-            for sentence in segmenter.flush():
-                if sentence.size >= min_emit_samples:
-                    infer_q.put(sentence)
-            infer_q.put(None)
-            inf_thread.join(timeout=8.0)
-            self._emit({"type": "done", "ok": True, "cancelled": False, "sid": run_id})
+            if not abort_ev.is_set() and not check_stale():
+                for sentence in segmenter.flush():
+                    if sentence.size >= min_emit_samples:
+                        if not _put_final_segment(sentence):
+                            break
+            aborted_late = abort_ev.is_set() or check_stale()
+            _signal_infer_stop(drop_pending=aborted_late, timeout=(0.0 if aborted_late else 0.5))
+            if not aborted_late:
+                inf_thread.join(timeout=8.0)
+                self._emit({"type": "done", "ok": True, "cancelled": False, "sid": run_id})
         else:
-            infer_q.put(None)
+            _signal_infer_stop(drop_pending=True, timeout=0.0)
 
-    def stop(self):
+    def stop(self, run_id=None):
         with self._ctrl_lock:
+            if run_id is not None and run_id != self._run_id:
+                return
             if self._active_stop_ev is not None:
                 self._active_stop_ev.set()
             q = self._active_pcm_q

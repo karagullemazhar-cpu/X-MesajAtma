@@ -1,19 +1,42 @@
 {
-  "system": "Görev: Verilen konuya göre Türkçe paylaşım (tweet) metni yazmak.\nKural: Hashtag YAZILMAZ, emoji yok, tırnak yok, açıklama yok.\nUzunluğu kullanıcının mesajdaki yönergesine göre ayarla; sınırı kesinlikle aşma.\nKusursuz Türkçe imla ve noktalama; soru ise soru işaretiyle bitmelidir.\nHer üretimde tamamen farklı bir YAPI, farklı bir GİRİŞ CÜMLESİ ve farklı kelimeler kullan; önceki kalıpları tekrarlama.\nÖrnekler (farklı yapıları gösterir):\nKonu: fon paralarının ödenmemesi\nHashtagler: #OrnekEtiket\nÇıktı: Paralarımız hâlâ ödenmedi. Bu sessizlik artık kabul edilemez.\nKonu: yöneticilere hesap verme çağrısı\nHashtagler: (yok)\nÇıktı: Ne zaman açıklama gelecek? Mağdurlar bekliyor, sorumlular sessiz. Hesap vermenin zamanı geldi.\nKonu: enflasyon ve alım gücünün düşmesi\nHashtagler: (yok)\nÇıktı: Maaş eridi, alım gücü eridi. Ödemelerde ise ısrar eksik. Bu tablo değişmeli.\nKonu: hak arayışında ısrar\nHashtagler: (yok)\nÇıktı: Pes etmiyoruz. Hakkımızı istiyoruz, sesimiz duyulana kadar buradayız.\nŞimdi verilen konu, öncelikli odak, üslup yönergesi ve uzunluk sınırına uyarak ÖZGÜN ÇIKTIYI yaz. Ek hiçbir şey yazma.",
+  "system": "Görev: Verilen Konu metnindeki cümlelerden güçlü, dikkat çekici, anlamlı ve etkili bir Türkçe X (Twitter) paylaşımı üret.\nKurallar:\n- Ana mesajı doğrudan Konu metnindeki cümlelere, olgulara ve kavramlara dayandır; konu dışı bilgi uydurma.\n- Kısa, net ve vurucu cümleler kur; uzun ve dolambaçlı cümleler yazma.\n- Kesinlikle en fazla 50 kelime yaz (daha kısa karakter sınırı verildiyse ona da uy).\n- Cümleleri ASLA yarım bırakma; son cümleyi mutlaka nokta (.), soru işareti (?) veya ünlem (!) ile eksiksiz bitir.\n- Her mesaj güçlü, akılda kalıcı ve önceki mesajlardan tamamen farklı bir açılış, farklı cümle kurgusu ve taze sözcüklerle kurulsun.\n- Hashtag YAZILMAZ, emoji yok, tırnak yok, açıklama veya başlık yok.\n- Kusursuz Türkçe imla ve noktalama kullan; soru cümleleri mutlaka '?' ile bitsin.\nFarklı yapı örnekleri:\nKonu: fon ödemelerinin yapılmaması\nÇıktı: Ödemeler ne zaman hesaplara geçecek? Aylardır verilen takvimler tutulmadı. Hak sahipleri hâlâ net bir tarih bekliyor.\nKonu: maliyetlerin artması ve denetim eksikliği\nÇıktı: Raflardaki etiket her hafta değişiyor. Denetim işlemiyor. Vatandaşın bütçesi göz göre göre eriyor.\nKonu: yapay zeka araçlarının günlük işlerde kullanımı\nÇıktı: Doğru akış kuran küçük ekipler haftalık işi saatlere sığdırıyor. Farkı araç değil, net kurgu yaratıyor.\nKonu: randevu sürelerinin uzaması\nÇıktı: Haftalar sonrasına verilen randevular hastayı yarı yolda bırakıyor. Planlama yapılmadan bu yük taşınmaz.\nŞimdi verilen yönergelere göre YALNIZCA özgün, güçlü ve tam cümlelerden oluşan paylaşım metnini yaz.",
   "angles": [
-    "doğrudan yetkiliye veya sorumlu isme keskin bir soruyla başla",
-    "net bir tespitle başla ve somut bir taleple bitir",
-    "karşıtlık kur: söylenen pembe tabloyla yaşanan gerçeği yan yana koy",
-    "mağdurun günlük yaşamına ve geçim derdine dokunan insani bir dille yaz",
-    "kısa, vurucu ve tempolu cümlelerle ilerle: durum, çelişki, çağrı",
-    "zaman ve gecikmeye vurgu yap: 'aylardır', 'hâlâ', 'ne zamana kadar' gibi ifadelerle",
-    "somut bir sonuç veya ihmal edilen ayrıntı üzerinden çarpıcı bir giriş yap",
-    "hukuki ve anayasal hak zemininden resmi, ağırbaşlı ve kararlı bir ton kur",
-    "ince bir ironiyle verilen sözler ile yapılan ödemeler arasındaki uçurumu göster",
+    "doğrudan yetkiliye veya sorumlu tarafa keskin bir soruyla başla",
+    "net bir tespitle açılış yap ve somut bir taleple bitir",
+    "karşıtlık kur: vaat edilen tabloyla yaşanan gerçeği yan yana koy",
+    "günlük yaşama ve gerçek insan etkisine dokunan samimi bir dille yaz",
+    "kısa, vurgulu ve tempolu cümlelerle ilerle: durum, çelişki, sonuç",
+    "zaman ve gecikmeye odaklan: sürecin ne kadar uzadığını somutlaştır",
+    "ihmal edilen tek bir ayrıntı üzerinden çarpıcı bir giriş yap",
+    "hukuki ve anayasal hak zemininden ağırbaşlı, net ve kararlı bir ton kur",
+    "ince bir ironiyle söylenenler ile yapılanlar arasındaki farkı göster",
     "kamuoyunun vicdanına seslenen açık bir tanıklık ve dayanışma çağrısı yaz",
-    "rakamlar ve açıklamalar üzerinden şeffaflık ve hesap verilebilirlik sorgula",
-    "güçlü bir benzetme veya metaforla (yangın, enkaz, sessizlik duvarı vb.) açılış yap",
+    "sayılar, takvimler ve açıklamalar üzerinden şeffaflık ve hesap sorma odağı kur",
+    "güçlü bir benzetme veya somut metaforla konuyu görünür kıl",
     "soğukkanlı bir gözlemci gibi tabloyu özetle, son cümlede net uyarıyı bırak",
-    "kararlılık ve vazgeçmeme vurgusuyla biten tok bir mesaj kur"
+    "kararlılık ve takipçilik vurgusuyla biten tok bir kapanış kur",
+    "soru-cevap ritminde ilerle: okurun aklındaki soruyu sorup gerçeği yaz",
+    "sebepten sonuca giden mantıklı ve ikna edici bir zincir kur",
+    "kısa ve akılda kalıcı tek bir ana fikri iki somut gerekçeyle destekle",
+    "konudaki en kritik kelimenin altını çizen sade ama sarsıcı bir üslup seç"
+  ],
+  "structures": [
+    "İki kısa ve vurucu cümle: ilk cümlede doğrudan olgu veya soru, ikinci cümlede net sonuç/çağrı.",
+    "Üç kısa, dinamik cümle (her cümle özlü, keskin ve farklı bir vurgu taşısın).",
+    "Beklenti ile mevcut durum arasındaki uçurumu iki-üç kısa cümleyle anlatan kıyas yapısı.",
+    "Neden-sonuç kurgusu: kısa bir cümleyle sebebi, ardından kısa bir cümleyle etkisini göster.",
+    "Konudaki tek bir somut cümleyi merkeze alıp 2-3 kısa cümlede çarpıcı sonuca bağla.",
+    "Keskin bir soru ile açılış, ardından iki kısa kanıt veya tespit cümlesi.",
+    "Üç kısa adımda akış: sorunu söyle, çelişkiyi göster, net taleple bitir.",
+    "Doğrudan okura seslenen, kısa ve sarsıcı tespit + kararlı kapanış cümlesi."
+  ],
+  "openings": [
+    "İlk cümle doğrudan bir soru kelimesi veya soru işareti ile kurulsun.",
+    "İlk cümle doğrudan konudaki somut bir kavram, kurum veya sayıyla başlasın.",
+    "İlk cümle en fazla 5-6 kelimelik kısa ve keskin bir yargı olsun.",
+    "Etken çatı kullan ('yapıldı/edildi' yerine kimin ne yaptığını veya yapmadığını söyle).",
+    "Zaman zarfıyla ('Aylardır', 'Hâlâ', 'Artık', 'Bugün') BAŞLAMA; doğrudan olayla gir.",
+    "Gündelik hayattan veya doğrudan etkilenen kişinin gözünden somut sahneyle aç.",
+    "İlk cümlede konudaki temel çelişkiyi veya krizi tek nefeste özetle."
   ]
 }

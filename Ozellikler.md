@@ -15,3 +15,4 @@
 13. Hashtag İşaretleme özelliği, seçtiğiniz etiket altındaki en az 30 gönderiyi otomatik olarak beğenir veya repost eder.
 14. Uygulama, Açık ve Koyu tema seçenekli, bölmeleri sürüklenip ayarlanabilen tek sayfa arayüz sunar ve ayarlarınızı hatırlar.
 15. Atılan mesaj, üretilen yapay zeka metni ve üretilen resim sayıları CounterAPI'ye canlı işlenir ve erişim kesilirse ilk bağlantıda tamamlanır.
+16. `Otomatik Mesaj At` ve `Çoklu Mesaj At`, `İşlemler & Medya` bölümündeki seçimleri kullanır: `Yeni Gönderi` işaretliyse üretilen mesajı X'te paylaşır; `Link` işaretliyse girilen gönderide seçili `Reply / Quote / Like / Repost / Bookmark` işlemlerini yapar. İkisi birlikte işaretliyse her turda ikisi de sırayla uygulanır. Yalnızca pasif işlemler (Like/Repost/Bookmark) seçiliyse metin üretimi atlanır.

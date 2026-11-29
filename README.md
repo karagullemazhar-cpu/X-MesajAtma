@@ -1,8 +1,17 @@
-# X-MesajAtma (X Poster)
+# X-MesajAtma (X Poster) — v2.0.0
 
 Kendi X (`x.com`) hesabınıza mevcut tarayıcınızı bozmadan ayrı bir Chrome profiliyle paylaşım yapan, yerel Türkçe sesle yazma (**STT**), yerel **WebGPU** / **Bulut YZ** metin üretimi, **YZ afiş/resim üretimi**, toplu hashtag beğeni/repost ve canlı sayaç takibi sunan Windows masaüstü uygulaması.
 
-![X Poster Uygulama Arayüzü](Demo.png)
+![X Poster v2.0.0 Arayüzü](Demo_1.png)
+
+> **Tek komutla kurulum korundu:** `KUR.bat` veya PowerShell tek satır komutu Python, Chrome, tüm paketler, Playwright Chromium, yerel Türkçe STT modeli ve masaüstü kısayolunu otomatik kurar. Aşağıdaki kurulum bölümü aynen geçerlidir.
+
+## v2.0.0 Yenilikleri
+
+- `Otomatik Mesaj At` ve `Çoklu Mesaj At` artık `İşlemler & Medya` seçimlerini her turda okur: `Yeni Gönderi`, `Link` veya ikisi birlikte sırayla uygulanır; yalnızca pasif işlemlerde (Like/Repost/Bookmark) metin üretimi atlanır.
+- Doğrulanamayan gönderimde otomatik tekrar yok: olası çift paylaşımı önlemek için mod durur ve profilinizi kontrol etmenizi ister.
+- WebGPU YZ motoru sürüm 7'ye yükseltildi: 50 kelime sınırı, yarım cümle yasağı, yeni `structures` / `openings` yönergeleri ve güçlendirilmiş Türkçe sistem prompt'u.
+- Türkçe ve İngilizce kullanıcı kılavuzları yeni davranışlarla güncellendi.
 
 ---
 

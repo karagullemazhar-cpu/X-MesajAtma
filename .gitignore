@@ -7,6 +7,8 @@ pending_stats.json
 generated_images/
 stt_models/
 .zcode/
+*.bak
+*.bak-*
 diag.png
 error_state.png
 profile.png
